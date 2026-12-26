@@ -35,19 +35,21 @@ export class AppMenuPatch {
     }
     _check_usr_readonly() {
         try {
-            const info = Gio.File.new_for_path('/usr').query_filesystem_info('filesystem::readonly', null);
-            return Boolean(info?.get_attribute_boolean('filesystem::readonly'));
-        } catch (_err) {
-            return false;
-        }
+            return Boolean(Gio.File.new_for_path('/usr')
+                .query_filesystem_info('filesystem::readonly', null)?.get_attribute_boolean('filesystem::readonly'));
+        } catch (_err) { return false; }
     }
     _scan_existing_menus(app_display) {
-        const scan = (list) => {
-            for (const c of list ?? []) {
-                const ic = c?._menu ? c : c?.child;
-                if (ic?._menu && ic.app) this._ensure_menu_item(ic._menu, ic.app);
-            }
+        const seen = new Set();
+        const patch = (menu, app) => {
+            if (menu && app && !seen.has(menu)) { seen.add(menu); this._ensure_menu_item(menu, app); }
         };
+        const scan = (list) => {
+            for (const c of list ?? []) { const ic = c?._menu ? c : c?.child; if (ic?._menu) patch(ic._menu, ic.app); }
+        };
+        for (const c of Main.uiGroup?.get_children?.() ?? []) {
+            if (c?._delegate instanceof AppMenu) patch(c._delegate, c._delegate._app);
+        }
         scan(Main.overview?.dash?._box?.get_children?.());
         scan(app_display?._orderedItems);
         for (const fi of app_display?._folderIcons ?? []) scan(fi?.view?._orderedItems);
@@ -59,6 +61,12 @@ export class AppMenuPatch {
     }
     _ensure_menu_item(menu, app = menu?._app) {
         if (!menu || this._destroyed || !this._settings) return null;
+        if (!app) {
+            if (menu._grid_exclude_item) menu._grid_exclude_item.visible = false;
+            if (menu._grid_uninstall_item) menu._grid_uninstall_item.visible = false;
+            delete menu._grid_uninstall_target;
+            return null;
+        }
         let item = menu._grid_exclude_item;
         if (!item) {
             item = new PopupMenu.PopupMenuItem('Keep Out of Auto-Folders');
@@ -82,7 +90,8 @@ export class AppMenuPatch {
         if (!this._bound_menus.has(menu)) {
             this._bound_menus.add(menu);
             menu.connectObject?.('destroy', () => this._cleanup_menu(menu), 'open-state-changed', (_m, open) => open &&
-                menu._grid_uninstall_item && this._sync_uninstall_state(menu, menu._grid_uninstall_item, menu._app), this);
+                menu._app && menu._grid_uninstall_item &&
+                this._sync_uninstall_state(menu, menu._grid_uninstall_item, menu._app), this);
         }
         this._sync_item_state(item, app);
         this._sync_uninstall_state(menu, u_item, app);
@@ -166,10 +175,7 @@ export class AppMenuPatch {
             opts.timeout ?? -1, cancel, (bus, res) => {
                 if (cancel.is_cancelled()) return;
                 let ok = false;
-                try {
-                    bus.call_finish(res);
-                    ok = true;
-                } catch (err) {
+                try { bus.call_finish(res); ok = true; } catch (err) {
                     if (err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED)) return;
                     console.warn(opts.warn, err);
                     if (opts.notify_err) Main.notify('Grid', opts.notify_err);
@@ -215,10 +221,9 @@ export class AppMenuPatch {
                 this.refresh_all();
                 Main.notify('Grid', `Removed ${app_name} launcher`);
             } catch (err) {
-                if (!err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED)) {
-                    console.warn(`[grid] Failed to trash launcher ${path}:`, err);
-                    Main.notify('Grid', `Could not remove ${app_name} launcher`);
-                }
+                if (err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED)) return;
+                console.warn(`[grid] Failed to trash launcher ${path}:`, err);
+                Main.notify('Grid', `Could not remove ${app_name} launcher`);
             }
         });
     }
@@ -227,26 +232,22 @@ export class AppMenuPatch {
         for (const menu of [...this._menus]) this._ensure_menu_item(menu, menu._app);
     }
     _cleanup_menu(menu) {
-        this._menus.delete(menu);
-        this._bound_menus.delete(menu);
+        this._menus.delete(menu); this._bound_menus.delete(menu);
         menu?.disconnectObject?.(this);
         for (const key of ['_grid_exclude_item', '_grid_uninstall_item']) {
             const item = menu?.[key];
-            if (!item) continue;
-            delete menu[key];
-            item.destroy();
+            if (item) { delete menu[key]; item.destroy(); }
         }
         if (menu) delete menu._grid_uninstall_target;
     }
     destroy() {
         if (this._destroyed) return;
-        this._destroyed = true;
-        this._cancel?.cancel();
+        this._destroyed = true; this._cancel?.cancel();
         for (const dlg of [...this._active_dialogs]) dlg.state === ModalDialog.State.CLOSED ? dlg.destroy() : dlg.close();
         this._active_dialogs.clear();
         for (const menu of [...this._menus]) this._cleanup_menu(menu);
         for (const menu of [...this._bound_menus]) menu?.disconnectObject?.(this);
-        for (const set of [this._menus, this._bound_menus]) set.clear();
+        this._menus.clear(); this._bound_menus.clear();
         this._injection_manager?.restoreMethod?.(AppMenu.prototype, 'setApp');
         this._injection_manager = this._app_system = this._settings = this._on_reconcile = this._on_app_removed = null;
     }

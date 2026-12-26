@@ -117,9 +117,9 @@ export function has_active_category_app(installed, cats, excluded, favorite_ids_
 
 export function reset_folder_keys(child) {
     try {
-        child.delay();
-        for (const key of child.settings_schema.list_keys()) child.reset(key);
-        child.apply();
+        for (const key of child.settings_schema.list_keys()) {
+            if (child.is_writable(key)) child.reset(key);
+        }
     } catch (err) {
         console.warn('[grid] Failed to reset folder keys:', err);
     }

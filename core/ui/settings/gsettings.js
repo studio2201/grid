@@ -125,11 +125,9 @@ export class ExtensionSettings {
     }
 
     reset_defaults() {
-        this.gio.delay();
         try {
             for (const spec of Object.values(SCHEMA_SPEC)) this.gio.reset(spec.key);
         } finally {
-            this.gio.apply();
             this._cache.clear();
         }
     }

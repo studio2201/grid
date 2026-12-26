@@ -42,3 +42,20 @@ export function make_combo_row(title, subtitle, items, active_idx, on_change) {
     row.connect('notify::selected', () => on_change(row.selected));
     return [row, row];
 }
+
+export function make_expander_switch_row(title, subtitle, active, on_toggle) {
+    const on = Boolean(active);
+    const row = new Adw.ExpanderRow({
+        title,
+        subtitle,
+        show_enable_switch: true,
+        enable_expansion: on,
+        expanded: on,
+    });
+    row.connect('notify::enable-expansion', () => {
+        const next = row.enable_expansion;
+        on_toggle(next);
+        row.expanded = next;
+    });
+    return row;
+}

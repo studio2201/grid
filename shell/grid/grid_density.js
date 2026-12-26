@@ -60,11 +60,11 @@ export function sync_grid_density(app_display, settings, reset = false) {
     const cur = grid._gridModes;
     const lm_ok = !lm || (lm.columns_per_page === eff_cols && lm.rows_per_page === eff_rows);
     if (Array.isArray(cur) && cur.length === 1 && cur[0]?.columns === eff_cols &&
-        cur[0]?.rows === eff_rows && grid._currentMode === 0 && lm_ok) {
+        cur[0]?.rows === eff_rows && String(grid._currentMode) === '0' && lm_ok) {
         return;
     }
     grid._gridModes = [{ columns: eff_cols, rows: eff_rows }];
-    grid._currentMode = 0;
+    grid._currentMode = '0';
     if (lm) {
         lm.columns_per_page = eff_cols;
         lm.rows_per_page = eff_rows;

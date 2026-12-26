@@ -73,6 +73,7 @@ function verify_page_rules_and_lint(js_files, dirs) {
             assert(raw.length <= 128, `Line ${ln} of ${file} exceeds 128 chars (${raw.length})`);
             if (!is_code(file)) continue;
             assert(!code.includes('.is_destroyed'), `Forbidden .is_destroyed in ${file}:${ln}`);
+            assert(!code.includes('.delay('), `Forbidden irreversible Gio.Settings.delay() in ${file}:${ln}`);
             assert(
                 !code.trimStart().startsWith('var ') && !code.includes(' var ') && !code.includes('(var '),
                 `Forbidden var in ${file}:${ln}`,
@@ -151,14 +152,18 @@ function verify_boundaries_and_invariants() {
         'Derived from Alphabetical App Grid by Stuart Hayhurst',
         '[grid] reorder-grid', 'this._injection_manager.clear()', 'dissolve_grid_folders',
         '"51"', '"settings-schema": "org.gnome.shell.extensions.grid"',
-        'name="auto-group-overflow"', 'name="folder-order-position"', 'name="show-uninstall-in-menu"', '1.11.4',
-        '"name": "Studio 2201: Grid (App Grid)"', 'Sync Color Across Suite', 'sync_color_across_suite',
+        'name="auto-group-overflow"', 'name="folder-order-position"', 'name="show-uninstall-in-menu"', '1.11.5',
+        '"name": "Studio 2201: Grid (App Grid)"', 'Sync Style Across Suite', 'sync_color_across_suite',
+        'sync_geometry_across_suite', 'Smart Auto-Grouping', 'Custom Grid Size (Advanced)',
+        'Folder Popup Border', 'Auto-Group Categories',
         'this.unload_theme()', 'load_stylesheet(file)', 'Support &amp; Community', 'org.freedesktop.Flatpak.SystemHelper',
         'build_folder_styling_page', 'build_about_page', 'build_grid_and_autogroups_page',
-        'AppDisplay.FolderView.prototype', '_onDragBegin', '_grid_redisplaying', 'dedupe_loaded_apps', 'RunTriggers',
+        'AppDisplay.FolderView.prototype', '_onDragBegin', 'acceptDrop', '_savePages',
+        '_grid_redisplaying', 'dedupe_loaded_apps', 'RunTriggers',
     ];
     for (const req of reqs) assert(combined.includes(req), `Missing invariant: ${req}`);
     assert(!combined.includes('Rust installer') && !combined.includes('cargo install'), 'No Rust CLI reference');
+    assert(!combined.includes('Dock dock') && !combined.includes('grid-*'), 'No UI typo or internal jargon');
     const app_menu_src = read_text(GLib.build_filenamev([REPO_ROOT, 'shell/grid/app_menu_patch.js']));
     const redisp_src = read_text(GLib.build_filenamev([REPO_ROOT, 'shell/grid/grid_redisplay.js']));
     assert(app_menu_src.includes('Allow in Auto-Folders') && !app_menu_src.includes('Ornament.NONE') &&

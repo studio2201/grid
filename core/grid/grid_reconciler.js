@@ -66,7 +66,7 @@ export function reconcile_grid_diff(view, current_apps, new_apps) {
 
 export function handle_app_grid_open(state, app_display, settings, reorder_fn) {
     if (settings.reset_page_on_open()) app_display.goToPage(0, false);
-    if (!state._dirty) return false;
+    if (!state._dirty && settings.sort_mode?.() !== 'most-used') return false;
     state._dirty = false;
     reorder_fn();
     return true;
@@ -79,8 +79,13 @@ function sync_folder_icons_state(view, settings, style_dialog) {
         if (!f_icon?.view) continue;
         f_icon.view._redisplay();
         if (!f_icon.view.deletingFolder && typeof f_icon.view.getAllItems === 'function') {
-            f_icon.visible = f_icon.view.getAllItems().length > 0;
-            f_icon.icon?.update?.();
+            const items = f_icon.view.getAllItems();
+            f_icon.visible = items.length > 0;
+            const sig = `${items.length}:${items.slice(0, 4).map((it) => it?.id ?? '').join('\0')}`;
+            if (f_icon._grid_preview_sig !== sig) {
+                f_icon._grid_preview_sig = sig;
+                f_icon.icon?.update?.();
+            }
         }
         if (f_icon._dialog && style_dialog) style_dialog(f_icon._dialog, settings);
     }
@@ -136,10 +141,13 @@ export function run_grid_redisplay(
         view.emit('view-loaded');
     } finally {
         const rerun = Boolean(view._grid_redisplay_pending);
+        const flush_save = !rerun && Boolean(view._grid_save_pages_deferred) && !view._grid_suppress_redisplay;
         delete view._grid_sort_opts;
         delete view._grid_folder_set;
         delete view._grid_redisplay_pending;
         delete view._grid_redisplaying;
+        if (flush_save) delete view._grid_save_pages_deferred;
         if (rerun) view._redisplay();
+        else if (flush_save) view._savePages?.();
     }
 }

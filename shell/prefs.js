@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 3-tab GTK4 / Libadwaita preferences UI for Grid App Grid, Smart Auto-Groups, and Folder Styling.
+// 3-tab GTK4 / Libadwaita preferences UI for Grid, Folders, and About & Support.
 
 import { ExtensionPreferences } from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 import { ExtensionSettings } from '../core/ui/settings/gsettings.js';

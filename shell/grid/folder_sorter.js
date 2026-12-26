@@ -23,8 +23,7 @@ function write_children_merged(folder_settings, apply_delta) {
     return true;
 }
 
-function write_folder_assignment(child, assignment, app_system, is_new_child, excl_set = null) {
-    child.delay();
+function write_folder_assignment(child, assignment, app_system, is_new_child, excl_set = null, sort_opts = null) {
     let child_dirty = false;
     if (is_new_child || child.get_string('name').trim().length === 0) {
         if (child.is_writable('name')) {
@@ -39,7 +38,7 @@ function write_folder_assignment(child, assignment, app_system, is_new_child, ex
     const existing_apps = child.get_strv('apps');
     const excluded = child.get_strv('excluded-apps');
     const is_grid = assignment.folder_id.startsWith('grid-');
-    const merged = is_grid
+    let merged = is_grid
         ? existing_apps.filter((id) => app_system.lookup_app(id) !== null && !excl_set?.has(id))
         : existing_apps.slice();
     const added = [];
@@ -50,11 +49,15 @@ function write_folder_assignment(child, assignment, app_system, is_new_child, ex
             added.push(app_id);
         }
     }
+    if (sort_opts?.enabled) {
+        const lookup_name = (id) => (app_system?.lookup_app(id)?.get_name() || id);
+        const sorted = sort_desktop_ids_by_name(merged, lookup_name, Boolean(sort_opts.reverse));
+        if (sorted.length === merged.length) merged = sorted;
+    }
     if (!arrays_equal(existing_apps, merged) && child.is_writable('apps')) {
         child.set_value('apps', new GLib.Variant('as', merged));
         child_dirty = true;
     }
-    child.apply();
     return { dirty: child_dirty, added };
 }
 
@@ -114,15 +117,21 @@ export function apply_auto_grouping_if_needed(
     const plan = plan_overflow_grouping(loose_apps, folders, page_capacity, mode, excluded_ids);
     if (!plan.triggered || plan.assignments.length === 0) return changed;
     const excl_set = new Set(excluded_ids);
+    const cur_children = new Set(folder_settings.get_strv('folder-children'));
+    const children_writable = folder_settings.is_writable('folder-children');
+    const sort_opts = grid_settings?.sort_folder_contents?.()
+        ? { enabled: true, reverse: Boolean(grid_settings.reverse_order?.()) }
+        : null;
     const added_ids = [];
     const merges = grid_settings ? grid_settings.managed_folder_merges() : {};
     let merges_dirty = false;
     for (let i = 0; i < plan.assignments.length; i += 1) {
         const assignment = plan.assignments[i];
+        const is_new_child = !cur_children.has(assignment.folder_id);
+        if (is_new_child && !children_writable) continue;
         const child = open_folder_settings(assignment.folder_id, child_factory);
-        const is_new_child = !folder_settings.get_strv('folder-children').includes(assignment.folder_id);
         if (is_new_child) added_ids.push(assignment.folder_id);
-        const res = write_folder_assignment(child, assignment, app_system, is_new_child, excl_set);
+        const res = write_folder_assignment(child, assignment, app_system, is_new_child, excl_set, sort_opts);
         if (res.dirty) changed = true;
         if (res.added.length > 0 && !assignment.folder_id.startsWith('grid-') && grid_settings) {
             const cur = Array.isArray(merges[assignment.folder_id]) ? merges[assignment.folder_id] : [];
@@ -143,10 +152,11 @@ export function apply_auto_grouping_if_needed(
     return changed;
 }
 
-export function sort_all_folders(folder_settings, app_system, reverse = false, child_factory = null, installed = null) {
+export function sort_all_folders(
+    folder_settings, app_system, reverse = false, child_factory = null, installed = null, sort_apps = true,
+) {
     if (!folder_settings) return false;
-    const raw_children = folder_settings.get_strv('folder-children');
-    const folder_ids = raw_children.slice(0, MAX_FOLDERS);
+    const folder_ids = folder_settings.get_strv('folder-children').slice(0, MAX_FOLDERS);
     let installed_apps = installed;
     const lookup_name = (id) => (app_system?.lookup_app(id)?.get_name() || id);
     const removed_ids = [];
@@ -154,6 +164,7 @@ export function sort_all_folders(folder_settings, app_system, reverse = false, c
     for (let i = 0; i < folder_ids.length; i += 1) {
         const id = folder_ids[i];
         const is_grid = typeof id === 'string' && id.startsWith('grid-');
+        if (!sort_apps && !is_grid) continue;
         let child;
         let current;
         try {
@@ -169,11 +180,16 @@ export function sort_all_folders(folder_settings, app_system, reverse = false, c
         if (is_grid && app_system && base.length === 0) {
             if (!installed_apps) installed_apps = app_system.get_installed();
             if (!has_active_category_app(installed_apps, read_folder_cats(child), child.get_strv('excluded-apps'))) {
-                reset_folder_keys(child);
                 removed_ids.push(id);
-                changed = true;
                 continue;
             }
+        }
+        if (!sort_apps) {
+            if (!arrays_equal(current, base) && child.is_writable('apps')) {
+                child.set_value('apps', new GLib.Variant('as', base));
+                changed = true;
+            }
+            continue;
         }
         const sorted = sort_desktop_ids_by_name(base, lookup_name, reverse);
         if (sorted.length === base.length && !arrays_equal(current, sorted) && child.is_writable('apps')) {
@@ -183,29 +199,36 @@ export function sort_all_folders(folder_settings, app_system, reverse = false, c
     }
     if (removed_ids.length > 0) {
         const drop = new Set(removed_ids);
-        if (write_children_merged(folder_settings, (arr) => arr.filter((id) => !drop.has(id)))) changed = true;
+        if (write_children_merged(folder_settings, (arr) => arr.filter((id) => !drop.has(id)))) {
+            for (const id of removed_ids) {
+                try {
+                    reset_folder_keys(open_folder_settings(id, child_factory));
+                } catch (err) {
+                    console.warn(`[grid] Failed to reset empty folder '${id}':`, err);
+                }
+            }
+            changed = true;
+        }
     }
     return changed;
 }
 
 export function dissolve_grid_folders(folder_settings = null, child_factory = null, grid_settings = null) {
     const settings = folder_settings || new Gio.Settings({ schema_id: APP_FOLDERS_SCHEMA });
-    const current = settings.get_strv('folder-children');
+    const grid_ids = settings.get_strv('folder-children').filter((id) => typeof id === 'string' && id.startsWith('grid-'));
     let dissolved = 0;
-    for (let i = 0; i < current.length; i += 1) {
-        const id = current[i];
-        if (typeof id === 'string' && id.startsWith('grid-')) {
-            try {
-                reset_folder_keys(open_folder_settings(id, child_factory));
-            } catch (err) {
-                console.warn(`[grid] Failed to reset dissolved folder '${id}':`, err);
+    if (grid_ids.length > 0 && settings.is_writable('folder-children')) {
+        const drop = new Set(grid_ids);
+        if (write_children_merged(settings, (arr) => arr.filter((id) => !drop.has(id)))) {
+            for (let i = 0; i < grid_ids.length; i += 1) {
+                try {
+                    reset_folder_keys(open_folder_settings(grid_ids[i], child_factory));
+                } catch (err) {
+                    console.warn(`[grid] Failed to reset dissolved folder '${grid_ids[i]}':`, err);
+                }
+                dissolved += 1;
             }
-            dissolved += 1;
         }
-    }
-    if (dissolved > 0) {
-        write_children_merged(settings,
-            (arr) => arr.filter((id) => !(typeof id === 'string' && id.startsWith('grid-'))));
     }
     if (grid_settings) {
         for (const [fid, merged_ids] of Object.entries(grid_settings.managed_folder_merges())) {

@@ -4,6 +4,7 @@
 import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
 import GioUnix from 'gi://GioUnix';
+import Shell from 'gi://Shell';
 import * as AppDisplay from 'resource:///org/gnome/shell/ui/appDisplay.js';
 import * as AppFavorites from 'resource:///org/gnome/shell/ui/appFavorites.js';
 import { apply_folder_dialog_style, clear_folder_dialog_style } from '../../core/ui/folder_style.js';
@@ -60,9 +61,7 @@ function filter_pending_removed(view, items, pending_removed) {
     if (!pending_removed?.size || !Array.isArray(items)) return items;
     return items.filter((ic) => {
         if (!pending_removed.has(ic?.id)) return true;
-        // Only destroy the icon if the id is absent from the fresh items list; the stale
-        // view map may still reference a re-created icon for the same id.
-        if (!items.some((other) => other?.id === ic.id)) ic.destroy?.();
+        if (view?._items?.get(ic.id) !== ic) ic.destroy?.();
         return false;
     });
 }
@@ -78,41 +77,71 @@ function build_load_apps_override(original_load_apps, settings, pending_removed 
 
 function folder_load_apps_override(original_load_apps, settings, pending_removed = null) {
     return function grid_folder_load_apps() {
-        let items = settings.show_favorite_apps()
+        const raw = settings.show_favorite_apps()
             ? with_bypassed_is_favorite(this._appFavorites, () => original_load_apps.call(this))
             : original_load_apps.call(this);
-        items = filter_pending_removed(this, items, pending_removed);
+        const items = filter_pending_removed(this, raw, pending_removed);
+        const filtered = Array.isArray(raw) && Array.isArray(items) && items.length !== raw.length;
         if (settings.sort_folder_contents() && Array.isArray(items)) {
             const reverse = settings.reverse_order();
             items.sort((a, b) => compare_folder_items(a, b, reverse));
+            this._apps = items.map((ic) => ic.app);
+        } else if (filtered) {
             this._apps = items.map((ic) => ic.app);
         }
         return items;
     };
 }
 
-function drag_begin_override(original_on_drag_begin, settings) {
-    return function grid_on_drag_begin(overview, source) {
-        if (settings.show_favorite_apps() && source && this._items.get(source.id) === source) {
-            return with_bypassed_is_favorite(
-                this._appFavorites,
-                () => original_on_drag_begin.call(this, overview, source),
-            );
+function is_grid_owned_source(view, source) {
+    if (!source) return false;
+    if (view._items?.get(source.id) === source) return true;
+    if (view._currentDialog?._view?._items?.get(source.id) === source) return true;
+    if (Array.isArray(view._folderIcons) &&
+        view._folderIcons.some((f) => f?.view?._items?.get(source.id) === source)) return true;
+    for (let p = source.get_parent?.(); p; p = p.get_parent?.()) {
+        if (p instanceof AppDisplay.FolderView) return true;
+    }
+    return false;
+}
+
+function bypass_fav_for_owned(original_fn, settings, src_idx) {
+    return function (...args) {
+        if (settings.show_favorite_apps() && is_grid_owned_source(this, args[src_idx])) {
+            return with_bypassed_is_favorite(this._appFavorites, () => original_fn.apply(this, args));
         }
-        return original_on_drag_begin.call(this, overview, source);
+        return original_fn.apply(this, args);
     };
+}
+
+function save_pages_override(original_save_pages) {
+    return function grid_save_pages(...args) {
+        if (this._grid_suppress_redisplay || this._grid_redisplaying) {
+            this._grid_save_pages_deferred = true;
+            return;
+        }
+        return original_save_pages.call(this, ...args);
+    };
+}
+
+function refresh_app_info_list(view, settings) {
+    const bypass = Boolean(settings?.show_favorite_apps?.());
+    const favs = view._appFavorites;
+    const pc = view._parentalControlsManager;
+    view._appInfoList = Shell.AppSystem.get_default().get_installed().filter((app_info) => {
+        try { app_info.get_id(); } catch (_e) { return false; }
+        return (bypass || !favs?.isFavorite?.(app_info.get_id())) &&
+            (pc ? pc.shouldShowApp(app_info) : app_info.should_show());
+    });
 }
 
 function build_redisplay_override(settings, folder_settings = null, get_sort_ctx = null) {
     return function grid_redisplay() {
-        run_grid_redisplay(
-            this,
-            settings,
-            folder_settings,
-            apply_folder_dialog_style,
-            get_sort_ctx,
-            sync_folder_icon_tints,
-        );
+        if (this?._grid && !this._grid_suppress_redisplay && !this._grid_redisplaying) {
+            refresh_app_info_list(this, settings);
+        }
+        run_grid_redisplay(this, settings, folder_settings, apply_folder_dialog_style,
+            get_sort_ctx, sync_folder_icon_tints);
     };
 }
 
@@ -131,12 +160,16 @@ export function patch_app_display(
     const patches = [
         [app_proto, '_compareItems', () => build_compare_items_override(settings, folder_settings, get_sort_ctx)],
         [app_proto, '_loadApps', (orig) => build_load_apps_override(orig, settings, pending_removed)],
-        [app_proto, '_onDragBegin', (orig) => drag_begin_override(orig, settings)],
+        [app_proto, '_onDragBegin', (orig) => bypass_fav_for_owned(orig, settings, 1)],
+        [app_proto, 'acceptDrop', (orig) => bypass_fav_for_owned(orig, settings, 0)],
+        [app_proto, '_savePages', (orig) => save_pages_override(orig)],
         [app_proto, '_redisplay', () => build_redisplay_override(settings, folder_settings, get_sort_ctx)],
         [app_proto, 'addFolderDialog', (orig) => add_folder_dialog_override(orig, settings)],
         [fld_proto, '_loadApps', (orig) => folder_load_apps_override(orig, settings, pending_removed)],
     ];
-    for (const [proto, method, factory] of patches) injection_manager.overrideMethod(proto, method, factory);
+    for (const [proto, method, factory] of patches) {
+        if (typeof proto[method] === 'function') injection_manager.overrideMethod(proto, method, factory);
+    }
 }
 
 export function prune_pending_removed(pending_removed, app_system) {
@@ -161,10 +194,8 @@ export function reset_grid_after_uninstall(app_display, settings, pending_remove
     return still_here;
 }
 
-export function populate_mtime_cache(app_system, mtime_cache, installed = null, on_done = null) {
-    // Stat .desktop files asynchronously so the Shell main thread is never blocked by
-    // hundreds of synchronous query_info calls. on_done fires once all stats have settled.
-    mtime_cache.clear();
+export function populate_mtime_cache(app_system, installed = null, cancellable = null, on_done = null) {
+    const next_map = new Map();
     const apps = installed ?? app_system.get_installed();
     const targets = [];
     for (let i = 0; i < apps.length; i += 1) {
@@ -175,27 +206,24 @@ export function populate_mtime_cache(app_system, mtime_cache, installed = null, 
             if (id && path) targets.push({ id, file: Gio.File.new_for_path(path) });
         } catch (_e) { /* skip unreadable entries */ }
     }
-    if (targets.length === 0) {
-        on_done?.();
-        return;
-    }
+    if (targets.length === 0) return next_map;
     let pending = targets.length;
-    const done = () => {
-        pending -= 1;
-        if (pending === 0) on_done?.();
-    };
     for (const { id, file } of targets) {
-        file.query_info_async('time::modified', Gio.FileQueryInfoFlags.NONE, GLib.PRIORITY_DEFAULT, null,
+        file.query_info_async('time::modified', Gio.FileQueryInfoFlags.NONE, GLib.PRIORITY_DEFAULT, cancellable,
             (_f, res) => {
+                if (cancellable?.is_cancelled()) return;
                 try {
                     const dt = file.query_info_finish(res).get_modification_date_time();
-                    if (dt) mtime_cache.set(id, dt.to_unix());
-                } catch (_e) {
-                    mtime_cache.set(id, 0);
+                    next_map.set(id, dt ? dt.to_unix() : 0);
+                } catch (err) {
+                    if (err?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED)) return;
+                    next_map.set(id, 0);
                 }
-                done();
+                pending -= 1;
+                if (pending === 0 && !cancellable?.is_cancelled()) on_done?.(next_map);
             });
     }
+    return null;
 }
 
 export function sync_folder_dialogs_style(app_display, settings, clear = false) {

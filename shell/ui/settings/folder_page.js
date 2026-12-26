@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Libadwaita Folder Styling preferences page: App Folder popup accent borders and category reference.
+// Libadwaita Folders preferences page: popup accent border, icon tinting, and category reference.
 
 import Adw from 'gi://Adw';
 import GLib from 'gi://GLib';
@@ -7,27 +7,16 @@ import Gdk from 'gi://Gdk';
 import Gtk from 'gi://Gtk';
 import { CATEGORY_BUCKETS } from '../../../core/grid/category_catalog.js';
 import { format_rgba, parse_rgba, sync_color_across_suite, sync_geometry_across_suite } from './color.js';
-import { BORDER_PRESETS, make_combo_row, make_spin_row, make_switch_row } from './prefs_pages.js';
+import { BORDER_PRESETS, make_combo_row, make_expander_switch_row, make_spin_row, make_switch_row } from './prefs_pages.js';
 
 function match_border_preset(color) {
     return BORDER_PRESETS.findIndex(([, c]) => format_rgba(parse_rgba(c)) === color);
 }
 
-function build_border_switch_row(settings, state) {
-    return make_switch_row(
-        'Show App Folder Accent Border',
-        'Draw a high-contrast accent border ring around open App Folder popups',
-        settings.show_folder_border(),
-        (v) => {
-            if (!state.syncing) settings.set_show_folder_border(v);
-        },
-    );
-}
-
 function build_color_row(settings, state) {
     const color_row = new Adw.ActionRow({
         title: 'Accent Border Color',
-        subtitle: 'Pick a custom RGBA color or select a 1-click Tile &amp; Dock preset below',
+        subtitle: 'Pick a custom RGBA color or choose a preset below',
     });
     const rgba = new Gdk.RGBA();
     if (!rgba.parse(settings.border_color_rgba())) rgba.parse('rgb(255,0,0)');
@@ -46,7 +35,7 @@ function build_preset_row(settings, color_btn, state) {
     const init_idx = match_border_preset(settings.border_color_rgba());
     return make_combo_row(
         'Quick Color Presets',
-        'One-click color presets matching Tile active window borders and Dock dock styling',
+        'One-click presets matching Tile and Dock styling',
         preset_labels,
         init_idx >= 0 ? init_idx : BORDER_PRESETS.length,
         (idx) => {
@@ -60,8 +49,12 @@ function build_preset_row(settings, color_btn, state) {
     );
 }
 
-function build_suite_sync_row(title, subtitle, btn_label, timer_name, on_sync, cleanups) {
-    const sync_row = new Adw.ActionRow({ title, subtitle });
+function build_suite_sync_row(settings, cleanups) {
+    const btn_label = 'Sync Style Across Suite';
+    const sync_row = new Adw.ActionRow({
+        title: btn_label,
+        subtitle: 'Apply border color, width, and corner radius to installed Studio 2201 extensions',
+    });
     const sync_btn = new Gtk.Button({ label: btn_label, valign: Gtk.Align.CENTER, css_classes: ['pill'] });
     let reset_id = 0;
     const cancel_timer = () => {
@@ -73,14 +66,15 @@ function build_suite_sync_row(title, subtitle, btn_label, timer_name, on_sync, c
     };
     sync_btn.connect('clicked', () => {
         cancel_timer();
-        const count = on_sync();
-        sync_btn.set_label(`Synced (${count})`);
+        const color_count = sync_color_across_suite(settings.border_color_rgba());
+        const geom_count = sync_geometry_across_suite(settings.border_width(), settings.border_radius());
+        sync_btn.set_label(`Synced (${Math.max(color_count, geom_count)})`);
         reset_id = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 3, () => {
             reset_id = 0;
             sync_btn.set_label(btn_label);
             return GLib.SOURCE_REMOVE;
         });
-        GLib.Source.set_name_by_id(reset_id, timer_name);
+        GLib.Source.set_name_by_id(reset_id, '[grid] suite-sync-reset');
     });
     sync_row.connect('unmap', cancel_timer);
     sync_row.connect('destroy', cancel_timer);
@@ -90,57 +84,43 @@ function build_suite_sync_row(title, subtitle, btn_label, timer_name, on_sync, c
     return sync_row;
 }
 
-function build_width_row(settings, state) {
-    return make_spin_row(
-        'Border Width (px)',
-        'Thickness of the App Folder popup border ring (0–8 px, default 2 px)',
-        settings.border_width(), 0, 8, 1,
-        (v) => {
-            if (!state.syncing) settings.set_border_width(v);
-        },
-    );
-}
-
-function build_radius_row(settings, state) {
-    return make_spin_row(
-        'Border Corner Radius (px)',
-        'Corner rounding of the App Folder popup dialog (0–36 px, default 24 px)',
-        settings.border_radius(), 0, 36, 2,
-        (v) => {
-            if (!state.syncing) settings.set_border_radius(v);
-        },
-    );
-}
-
 function build_category_reference_group() {
     const cat_group = new Adw.PreferencesGroup({
-        title: 'Smart Auto-Group Category Reference',
-        description: 'Freedesktop .desktop categories mapped by Grid when preventing App Grid overflow pages',
+        title: 'Category Reference',
+        description: 'Freedesktop categories mapped by Smart Auto-Grouping',
+    });
+    const cat_exp = new Adw.ExpanderRow({
+        title: 'Auto-Group Categories',
+        subtitle: `${CATEGORY_BUCKETS.length} built-in category folders`,
+        expanded: false,
     });
     for (let i = 0; i < CATEGORY_BUCKETS.length; i += 1) {
         const b = CATEGORY_BUCKETS[i];
         const safe_title = b.label.replace(/&/g, '&amp;');
         const row = new Adw.ActionRow({
             title: safe_title,
-            subtitle: `Matches: ${b.categories.slice(0, 5).join(', ')}`,
+            subtitle: b.categories.slice(0, 5).join(', '),
         });
         row.add_suffix(new Gtk.Label({
             label: b.grid_id,
             valign: Gtk.Align.CENTER,
             css_classes: ['dimmed', 'monospace'],
         }));
-        cat_group.add(row);
+        cat_exp.add_row(row);
     }
+    cat_group.add(cat_exp);
     return cat_group;
 }
 
 function wire_style_sync(ext_settings, settings, signals, widgets, state) {
-    const { bdr_sw, tint_sw, color_btn, preset_combo, bw_spin, br_spin } = widgets;
+    const { border_exp, tint_sw, color_btn, preset_combo, bw_spin, br_spin } = widgets;
     const sync_style = () => {
         if (state.syncing) return;
         state.syncing = true;
         try {
-            if (bdr_sw.active !== settings.show_folder_border()) bdr_sw.active = settings.show_folder_border();
+            const show_border = settings.show_folder_border();
+            if (border_exp.enable_expansion !== show_border) border_exp.enable_expansion = show_border;
+            if (!show_border && border_exp.expanded) border_exp.expanded = false;
             if (tint_sw.active !== settings.tint_folder_icons()) tint_sw.active = settings.tint_folder_icons();
             if (bw_spin.get_value_as_int() !== settings.border_width()) bw_spin.set_value(settings.border_width());
             if (br_spin.get_value_as_int() !== settings.border_radius()) br_spin.set_value(settings.border_radius());
@@ -163,56 +143,47 @@ function wire_style_sync(ext_settings, settings, signals, widgets, state) {
 }
 
 export function build_folder_styling_page(ext_settings, settings, signals, cleanups = null) {
-    const page = new Adw.PreferencesPage({
-        title: 'Folder Styling',
-        icon_name: 'folder-symbolic',
-    });
+    const page = new Adw.PreferencesPage({ title: 'Folders', icon_name: 'folder-symbolic' });
     const state = { syncing: false };
-
     const style_group = new Adw.PreferencesGroup({
-        title: 'App Folder Dialog Accent Border &amp; Presets',
-        description: 'Style open App Folder popups in the GNOME Overview to match Tile windows and the Dock dock pill',
+        title: 'Folder Appearance',
+        description: 'Style App Folder icons and popup dialogs to match Tile and Dock',
     });
-
-    const [bdr_row, bdr_sw] = build_border_switch_row(settings, state);
     const [tint_row, tint_sw] = make_switch_row(
-        'Tint Folder Icons with Accent Color',
-        'Apply a subtle 18% accent color background tint to App Folder icons on the grid',
+        'Tint Folder Icons',
+        'Apply a subtle accent tint to App Folder icons on the grid',
         settings.tint_folder_icons(),
-        (v) => {
-            if (!state.syncing) settings.set_tint_folder_icons(v);
-        },
+        (v) => { if (!state.syncing) settings.set_tint_folder_icons(v); },
+    );
+    const border_exp = make_expander_switch_row(
+        'Folder Popup Border',
+        'Draw an accent border around open App Folder popups',
+        settings.show_folder_border(),
+        (on) => { if (!state.syncing) settings.set_show_folder_border(on); },
     );
     const [color_row, color_btn] = build_color_row(settings, state);
     const [preset_row, preset_combo] = build_preset_row(settings, color_btn, state);
-    const sync_row = build_suite_sync_row(
-        'Sync Color Across Suite',
-        'Apply this accent border color to all installed Studio 2201 extensions (Grid, Tile, Dock, Desk, Tray)',
-        'Sync Suite Color',
-        '[grid] suite-sync-reset',
-        () => sync_color_across_suite(settings.border_color_rgba()),
-        cleanups,
+    const [bw_row, bw_spin] = make_spin_row(
+        'Border Width (px)', 'Popup border thickness (0–8 px, default 2 px)',
+        settings.border_width(), 0, 8, 1,
+        (v) => { if (!state.syncing) settings.set_border_width(v); },
     );
-    const [bw_row, bw_spin] = build_width_row(settings, state);
-    const [br_row, br_spin] = build_radius_row(settings, state);
-    const geom_row = build_suite_sync_row(
-        'Sync Border Geometry',
-        'Apply this border width and corner radius across Grid, Tile, Dock, and Desk',
-        'Sync Border Geometry',
-        '[grid] suite-geom-sync-reset',
-        () => sync_geometry_across_suite(ext_settings.get_int('border-width'), ext_settings.get_int('border-radius')),
-        cleanups,
+    const [br_row, br_spin] = make_spin_row(
+        'Border Corner Radius (px)', 'Popup corner rounding (0–36 px, default 24 px)',
+        settings.border_radius(), 0, 36, 2,
+        (v) => { if (!state.syncing) settings.set_border_radius(v); },
     );
+    const sync_row = build_suite_sync_row(settings, cleanups);
 
-    for (const r of [bdr_row, tint_row, color_row, preset_row, sync_row, bw_row, br_row, geom_row]) {
-        style_group.add(r);
-    }
+    for (const r of [color_row, preset_row, bw_row, br_row, sync_row]) border_exp.add_row(r);
+    style_group.add(tint_row);
+    style_group.add(border_exp);
     page.add(style_group);
     page.add(build_category_reference_group());
 
     wire_style_sync(
         ext_settings, settings, signals,
-        { bdr_sw, tint_sw, color_btn, preset_combo, bw_spin, br_spin }, state,
+        { border_exp, tint_sw, color_btn, preset_combo, bw_spin, br_spin }, state,
     );
     return page;
 }

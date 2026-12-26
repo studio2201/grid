@@ -1,21 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Headless behavioural test suite: the extension logic must keep working.
-import GLib from 'gi://GLib';
-import Gio from 'gi://Gio';
-import * as AG from '../core/grid/auto_grouper.js';
-import * as CC from '../core/grid/category_catalog.js';
+import GLib from 'gi://GLib'; import Gio from 'gi://Gio'; import * as GP from '../shell/ui/settings/grid_page.js';
+import * as AG from '../core/grid/auto_grouper.js'; import * as CC from '../core/grid/category_catalog.js';
+import * as FS from '../shell/grid/folder_store.js'; import * as GR from '../core/grid/grid_reconciler.js';
+import * as AU from '../core/ui/app_uninstall.js'; import * as Col from '../shell/ui/settings/color.js';
 import { apply_auto_grouping_if_needed, dissolve_grid_folders, sort_all_folders } from '../shell/grid/folder_sorter.js';
-import * as FS from '../shell/grid/folder_store.js';
-import * as GR from '../core/grid/grid_reconciler.js';
 import { MAX_GRID_APPS, alphabetical_compare, compare_grid_items, sort_desktop_ids_by_name } from '../core/grid/grid_sorter.js';
 import { apply_folder_dialog_style, build_folder_dialog_css, clear_folder_dialog_style } from '../core/ui/folder_style.js';
-import * as AU from '../core/ui/app_uninstall.js';
-import * as Col from '../shell/ui/settings/color.js';
 import { AUTO_GROUP_MODES, ExtensionSettings, FOLDER_POSITIONS, SORT_MODES } from '../core/ui/settings/gsettings.js';
-import { sync_grid_density } from '../shell/grid/grid_density.js';
-import { BORDER_PRESETS } from '../shell/ui/settings/prefs_pages.js';
-import { build_about_page } from '../shell/ui/settings/about_page.js';
-import { build_folder_styling_page } from '../shell/ui/settings/folder_page.js';
+import * as GD from '../shell/grid/grid_density.js'; import { BORDER_PRESETS } from '../shell/ui/settings/prefs_pages.js';
+import * as AP from '../shell/ui/settings/about_page.js'; import * as FP from '../shell/ui/settings/folder_page.js';
 const REPO_ROOT = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent().get_path(), gfile = (...p) =>
     Gio.File.new_for_path(GLib.build_filenamev(p)), mk_app = (id, nm, cats) => ({ get_id: () => id, get_name: () => nm,
     should_show: () => true, get_categories: () => cats });
@@ -66,7 +60,8 @@ function verify_settings_and_clamping(s) {
         s.reset_defaults(), s.managed_folder_merges().Utilities?.[0] === 'u-0.desktop') && (s.set_managed_folder_merges({}),
         s.folder_order_position() === 'alphabetical' && s._cache.get('folder-order-position') === 'alphabetical' &&
         (s.gio.set_string('folder-order-position', 'end'), !s._cache.has('folder-order-position') &&
-        s.folder_order_position() === 'end')), 'noop, reset & cache invalidation');
+        s.folder_order_position() === 'end')) && (s.reset_defaults(), s.set_reverse_order(true),
+        !s.gio.get_has_unapplied() && s.gio.get_boolean('reverse-order')), 'noop, reset, cache & no delay');
     s.reset_defaults();
 }
 function verify_grid_and_categories() {
@@ -107,23 +102,27 @@ function verify_overflow_planner() {
         ge.initial_top_level === 26 && ge.assignments[0].added_app_ids.join(',') === 'g-2.desktop,g-3.desktop', 'overflow');
 }
 function create_folder_mocks() {
-    const mem = new Map(), state = { children_ids: ['grid-games'] },
-        mk_child = (id) => mem.get(id) || ((st) => mem.set(id, { delay() {}, apply() {},
+    const mem = new Map(), state = { children_ids: ['grid-games'], writable: true, ops: [] },
+        mk_child = (id) => mem.get(id) || ((st) => mem.set(id, {
+            delay() { throw new Error('d'); }, apply() { throw new Error('a'); },
             settings_schema: { list_keys: () => ['name', 'translate', 'apps', 'excluded-apps', 'categories'] },
             get_string: (k) => st[k] || '', get_strv: (k) => (st[k] || []).slice(), is_writable: () => true,
-            set_string: (k, v) => (st[k] = v), set_boolean: (k, v) => (st[k] = v),
-            set_value: (k, v) => (st[k] = v.deepUnpack()), reset: (k) => (st[k] = k === 'apps' ? [] : ''),
+            set_string: (k, v) => (st[k]=v), set_boolean: (k, v) => (st[k]=v), set_value: (k, v) => (st[k] = v.deepUnpack()),
+            reset: (k) => (state.ops.push(`r:${id}`), (st[k] = k === 'apps' ? [] : '')),
         }).get(id))({ name: '', translate: false, apps: [], 'excluded-apps': [], categories: [] });
-    return { mk_child, mock_fs: { get_strv: () => state.children_ids.slice(), is_writable: () => true,
-        set_strv: (_k, v) => (state.children_ids = v.slice()) }, mock_sys: { lookup_app: (id) => (id.startsWith('g-')
-        ? { get_name: () => id } : null), get_installed: () => Array.from({ length: 15 }, (_, i) =>
+    return { mk_child, mock_fs: { get_strv: () => state.children_ids.slice(), is_writable: () => state.writable,
+        set_strv: (_k, v) => (state.ops.push('c'), (state.children_ids = v.slice())) }, mock_sys: { lookup_app: (id) =>
+        (id.startsWith('g-') ? { get_name: () => id } : null), get_installed: () => Array.from({ length: 15 }, (_, i) =>
         mk_app(`g-${14 - i}.desktop`, `G${14 - i}`, 'Game;')) }, state };
 }
 function verify_folder_synchronizer({ mk_child, mock_fs, mock_sys, state }, settings) {
     const mc = mk_child, rg = (s, c) => apply_auto_grouping_if_needed(mock_fs, s, new Set(), c, 'overflow-only', mc, settings);
-    assert(rg(mock_sys, 12) && mc('grid-games').get_string('name') === 'Games' && sort_all_folders(mock_fs, mock_sys, false,
-        mc) && mc('grid-games').get_strv('apps')[0] === 'g-0.desktop' && dissolve_grid_folders(mock_fs, mc) === 1 &&
-        !state.children_ids.length, 'gsd');
+    assert(rg(mock_sys, 12) && mc('grid-games').get_string('name') === 'Games' && mc('grid-games').get_strv('apps')[0] ===
+        'g-0.desktop' && !sort_all_folders(mock_fs, mock_sys, false, mc) && ((state.writable = false),
+        dissolve_grid_folders(mock_fs, mc) === 0 && mc('grid-games').get_strv('apps').length > 0 && ((state.writable = true),
+        (state.ops.length = 0), dissolve_grid_folders(mock_fs, mc) === 1 && state.ops[0] === 'c')) && !state.children_ids.length
+        && ((state.children_ids = ['grid-e']), mc('grid-e').set_value('apps', new GLib.Variant('as', ['x.desktop'])),
+        sort_all_folders(mock_fs, mock_sys, false, mc, null, false) && !state.children_ids.length), 'gsd, presort & prune');
     for (const [id, k, v] of [['grid-games', 'excluded-apps', ['g-0.desktop']], ['uuid-games', 'apps', ['stale.desktop',
         'g-2.desktop']], ['ghost-docs', 'apps', ['uninstalled.desktop']], ['YaST', 'categories', ['X-SuSE-YaST']]])
         mc(id).set_value(k, new GLib.Variant('as', v));
@@ -154,15 +153,14 @@ function verify_perf_guards(settings) {
     const m = create_folder_mocks(), cache = FS.create_folder_cache((id) => (++allocs, m.mk_child(id))), vb = { _s: null,
         cls: new Set(), get_style: () => vb._s, set_style: (v) => ((ss += 1), (vb._s = v)), add_style_class_name: (c) =>
         vb.cls.add(c), remove_style_class_name: (c) => vb.cls.delete(c) }, dlg = { _viewBox: vb }, st = { _dirty: false },
-        disp = { goToPage: () => (pg += 1) }, bump = () => (reo += 1);
+        disp = { goToPage: () => (pg += 1) }, go = () => GR.handle_app_grid_open(st, disp, settings, () => (reo += 1));
     apply_auto_grouping_if_needed(m.mock_fs, m.mock_sys, new Set(), 12, 'overflow-only', cache, settings);
     assert((sort_all_folders(m.mock_fs, m.mock_sys, false, cache), cache.prune(['Utilities']), allocs === 1 &&
         !cache.map.has('grid-games') && !cache.map.size) && (apply_folder_dialog_style(dlg, settings),
         apply_folder_dialog_style(dlg, settings), ss === 1 && vb.cls.has('grid-folder-dialog')) && (clear_folder_dialog_style(
-        dlg), clear_folder_dialog_style(dlg), ss === 2 && vb._s === null && !vb.cls.has('grid-folder-dialog')) &&
-        !GR.handle_app_grid_open(st, disp, settings, bump) && reo === 0 && pg === 1 && ((st._dirty = true),
-        GR.handle_app_grid_open(st, disp, settings, bump)) && reo === 1 && !st._dirty && !GR.handle_app_grid_open(st, disp,
-        settings, bump) && reo === 1, 'perf guards');
+        dlg), clear_folder_dialog_style(dlg), ss === 2 && vb._s === null && !vb.cls.has('grid-folder-dialog')) && !go() &&
+        reo === 0 && pg === 1 && ((st._dirty = true), go()) && reo === 1 && !st._dirty && !go() && reo === 1 &&
+        (settings.set_sort_mode('most-used'), go() && reo === 2 && (settings.reset_defaults(), true)), 'perf & most-used');
 }
 function verify_grid_reconciler(settings) {
     const dead = new Set(), added = [], mk = (id, _dragging = false) =>
@@ -171,82 +169,84 @@ function verify_grid_reconciler(settings) {
         mk_fld = (vis, next) => ((c) => ({ visible: vis, icon: { update: () => (icon_updates += 1) },
             view: { deletingFolder: false, _redisplay: () => (c = next), getAllItems: () => c } }))([]),
         f_empty = mk_fld(true, []), f_full = mk_fld(false, [ph]);
-    let loaded = [], passes = 0, icon_updates = 0, pre_load_vis = null, t_len = -1;
+    let loaded = [], passes = 0, icon_updates = 0, pre_load_vis = null, t_len = -1, saves = 0;
     const view = { _orderedItems: [old], _items: new Map([['fav.desktop', old]]), _placeholder: ph,
         _folderIcons: [f_empty, f_full], _grid: { itemsPerPage: 24, getItemPosition: (ic) => pos.get(ic) || [-1, -1] },
         _addItem: (ic, pg, p) => [added.push(ic), view._items.set(ic.id, ic), pos.set(ic, [pg, p])],
         _moveItem: (ic, pg, p) => pos.set(ic, [pg, p]), _compareItems: (a, b) => a.id.localeCompare(b.id), emit() {},
-        _removeItem: (ic) => [view._items.delete(ic.id), pos.delete(ic)], _loadApps: () => ((pre_load_vis =
-        [f_empty.visible, f_full.visible]), passes === 0 && view._folderIcons.push(mk_fld(true, [ph])), ++passes === 2
-        ? (view._redisplay(), loaded) : loaded), _redisplay: () => GR.run_grid_redisplay(view, settings, null, null,
-        null, (v) => (t_len = v._folderIcons.length)) }, run = (list) => ((loaded = list), view._redisplay()),
+        _savePages: () => (saves += 1), _removeItem: (ic) => [view._items.delete(ic.id), pos.delete(ic)], _loadApps: () => ((
+        pre_load_vis = [f_empty.visible, f_full.visible]), passes === 0 && view._folderIcons.push(mk_fld(true, [ph])),
+        ++passes === 2 ? (view._redisplay(), loaded) : loaded), _redisplay: () => GR.run_grid_redisplay(view, settings, null,
+        null, null, (v) => (t_len = v._folderIcons.length)) }, run = (list) => ((loaded = list), view._redisplay()),
         d_ic = mk('drag.desktop', true), c_ic = Array.from({ length: 16 }, (_, i) => mk(`c-${i + 10}.desktop`));
     assert(dd([old, ph], ph)[0] === ph && dd([ph, old], ph)[0] === ph && dd([dr, ph], ph)[0] === dr && dd([ph, dr], ph)[0] ===
-        dr && (run([old, ph]), dead.has(old) && view._orderedItems[0] === ph && pos.has(ph) && !pre_load_vis[0] &&
-        pre_load_vis[1] && !f_empty.visible && f_full.visible && icon_updates === 2 && t_len === 3) && (run([ph,
-        mk('b.desktop')], (view._placeholder = null)), passes === 3 && view._orderedItems.length === 2 &&
+        dr && ((view._grid_save_pages_deferred = true), run([old, ph]), dead.has(old) && view._orderedItems[0] === ph &&
+        pos.has(ph) && !pre_load_vis[0] && pre_load_vis[1] && !f_empty.visible && f_full.visible && icon_updates === 2 &&
+        t_len === 3 && saves === 1 && !view._grid_save_pages_deferred) && (run([ph, mk('b.desktop')],
+        (view._placeholder = null)), passes === 3 && view._orderedItems.length === 2 && icon_updates === 3 &&
         !view._grid_redisplaying) && ((view._orderedItems.push(d_ic), view._items.set(d_ic.id, d_ic), pos.set(d_ic, [0, 2]),
-        added.length = 0), run([ph]), !dead.has(d_ic) && view._orderedItems.includes(d_ic) && !added.includes(d_ic)) &&
-        (run([ph, d_ic], (d_ic._dragging = false)), !added.includes(d_ic) && view._orderedItems.includes(d_ic) &&
-        GR.reconcile_grid_diff(view, view._orderedItems.slice(), [ph]).size === 0 && dead.has(d_ic)) &&
-        (settings.set_grid_columns(5), settings.set_grid_rows(3), run(c_ic), settings.reset_defaults(),
-        pos.get(c_ic[15])?.[0] === 1 && pos.get(c_ic[15])?.[1] === 0), 'reconciler, tint, drag & density');
+        added.length = 0), run([ph]), !dead.has(d_ic) && view._orderedItems.includes(d_ic) && !added.includes(d_ic) &&
+        icon_updates === 3) && (run([ph, d_ic], (d_ic._dragging = false)), !added.includes(d_ic) &&
+        view._orderedItems.includes(d_ic) && GR.reconcile_grid_diff(view, view._orderedItems.slice(), [ph]).size === 0 &&
+        dead.has(d_ic)) && (settings.set_grid_columns(5), settings.set_grid_rows(3), run(c_ic), settings.reset_defaults(),
+        pos.get(c_ic[15])?.[0] === 1 && pos.get(c_ic[15])?.[1] === 0), 'reconciler, sig, save, tint, drag & density');
 }
 async function verify_gtk_pages(ext_settings, s) {
     try {
         const Gtk = (await import('gi://Gtk?version=4.0')).default, Adw = (await import('gi://Adw?version=1')).default;
         if (!Gtk.init_check() || (Adw.init(), false)) return;
-        const signals = [], cleanups = [], page_f = build_folder_styling_page(ext_settings, s, signals, cleanups),
-            page_a = build_about_page(), gres = '/usr/share/gnome-shell/org.gnome.Shell.Extensions.src.gresource',
-            walk_labels = (w) => {
+        let sigs = [], cln = [], ui = {}, pg = GP.build_grid_and_autogroups_page(ext_settings, s, sigs),
+            pf = FP.build_folder_styling_page(ext_settings, s, sigs, cln), pa = AP.build_about_page(),
+            gres = '/usr/share/gnome-shell/org.gnome.Shell.Extensions.src.gresource', walk = (w, cap) => {
                 if (!w) return;
                 if (w instanceof Gtk.Label) assert(!(w.get_text() || '').includes('&amp;') && (!w.get_visible() ||
                     (w.get_text() || '').trim().length > 0), `Bad Gtk.Label: ${w.get_text()}`);
-                if (w instanceof Gtk.Button && w.get_label() === 'Sync Suite Color') sync_btn = w;
-                else if (w instanceof Gtk.Button && w.get_label() === 'Sync Border Geometry') geom_btn = w;
-                for (let c = w.get_first_child?.(); c; c = c.get_next_sibling?.()) walk_labels(c);
+                if (cap && w instanceof Gtk.Button && w.get_label() === 'Sync Style Across Suite') ui.sb = w;
+                if (cap && w.get_title) ui[w.get_title()] = w;
+                for (let c = w.get_first_child?.(); c; c = c.get_next_sibling?.()) walk(c, cap);
             };
-        let root_to_walk = [page_f, page_a], sync_btn = null, geom_btn = null;
-        if (Gio.File.new_for_path(gres).query_exists(null)) {
-            const { default: GridPrefs } = (Gio.resources_register(Gio.Resource.load(gres)),
-                await import('../shell/prefs.js')), p = Object.create(GridPrefs.prototype), w = new Adw.PreferencesWindow();
-            root_to_walk = ((p.getSettings = () => ext_settings), p.fillPreferencesWindow(w), [w]);
+        if (([pg, pf, pa].forEach((r) => walk(r, true)), Gio.File.new_for_path(gres).query_exists(null))) {
+            const { default: P } = (Gio.resources_register(Gio.Resource.load(gres)), await import('../shell/prefs.js'));
+            const p = Object.create(P.prototype), w = new Adw.PreferencesWindow();
+            ((p.getSettings = () => ext_settings), p.fillPreferencesWindow(w), walk(w));
         }
-        for (const r of [page_f, ...root_to_walk]) walk_labels(r);
-        assert(page_f.get_title() === 'Folder Styling' && page_a.get_title() === 'About & Support' && (!sync_btn ||
-            (sync_btn.emit('clicked'), sync_btn.emit('clicked'), /^Synced \(\d+\)$/.test(sync_btn.get_label()) &&
-            (!geom_btn || (geom_btn.emit('clicked'), /^Synced \(\d+\)$/.test(geom_btn.get_label()))) &&
-            (cleanups.forEach((fn) => fn()), sync_btn.get_label() === 'Sync Suite Color'))) && (s.set_auto_group_overflow(
-            false), s.set_show_folder_border(false), s.reset_defaults(), !ext_settings.get_user_value(
-            'auto-group-overflow') && !ext_settings.get_user_value('show-folder-border')), 'gtk');
-        for (const [obj, sig] of signals) obj.disconnect(sig);
+        const [ag, sz, bd, ct, cap, excl] = ['Smart Auto-Grouping', 'Custom Grid Size (Advanced)', 'Folder Popup Border',
+            'Auto-Group Categories', 'Target Icons Per Page', 'Excluded Apps'].map((k) => ui[k]);
+        assert(pg.get_title() === 'Grid' && pf.get_title() === 'Folders' && pa.get_title() === 'About & Support' &&
+            ag?.enable_expansion && !sz?.expanded && bd?.enable_expansion && !ct?.expanded && cap?.sensitive && excl?.visible &&
+            (s.set_grid_columns(5), !cap.sensitive) && (s.set_grid_columns(0), cap.sensitive) && (s.set_auto_group_overflow(
+            false), !ag.expanded && !excl.visible) && (s.set_excluded_from_auto_group(['a.desktop']), excl.visible) &&
+            (s.set_show_folder_border(false), !bd.expanded) && (!ui.sb || (ui.sb.emit('clicked'), /^Synced \(\d+\)$/.test(
+            ui.sb.get_label()) && (cln.forEach((fn) => fn()), ui.sb.get_label() === 'Sync Style Across Suite'))) &&
+            (s.reset_defaults(), !ext_settings.get_user_value('auto-group-overflow') && !ext_settings.get_user_value(
+            'show-folder-border')) && (sigs.forEach(([o, id]) => o.disconnect(id)), true), 'gtk');
     } catch (e) { if (String(e).includes('Verification failed')) throw e; }
 }
 function verify_density_sync(s) {
-    let rel = 0, best = 0;
-    const lm = { columns_per_page: 6, rows_per_page: 4, _pageWidth: 900, _pageHeight: 700, pagePadding: { left: 10,
-        right: 10, top: 10, bottom: 10 } }, gd = { _gridModes: [{ columns: 6, rows: 4 }, { columns: 8, rows: 3 }],
-        _currentMode: 1, layout_manager: lm, get_size: () => [0, 0], queue_relayout: () => (rel += 1),
-        _findBestModeForSize: () => ((best += 1), (gd._currentMode = 1), (lm.columns_per_page = 8)) };
-    assert((s.set_grid_columns(1), s.set_grid_rows(1), sync_grid_density({ _grid: gd }, s, false), gd._currentMode === 0 &&
-        lm.columns_per_page === 2 && lm.rows_per_page === 2 && lm._pageWidth === 0 && gd._gridModes[0].columns === 2 &&
-        gd._gridModes[0].rows === 2 && rel === 1) && (sync_grid_density({ _grid: gd }, s, true), gd._currentMode === -1 &&
-        lm.columns_per_page === 6 && lm.rows_per_page === 4 && gd._gridModes.length === 2 && best === 0) && ((gd.get_size =
-        () => [1200, 800]), s.set_grid_columns(4), sync_grid_density({ _grid: gd }, s, false), sync_grid_density({ _grid: gd },
-        s, true), s.reset_defaults(), best === 1 && lm.columns_per_page === 8), 'dens');
+    let rel = 0, best = 0, sync = GD.sync_grid_density, lm = { columns_per_page: 6, rows_per_page: 4, _pageWidth: 900,
+        _pageHeight: 700, pagePadding: { left: 10, right: 10, top: 10, bottom: 10 } }, gd = { _gridModes: [{ columns: 6,
+        rows: 4 }, { columns: 8, rows: 3 }], _currentMode: 1, layout_manager: lm, get_size: () => [0, 0], queue_relayout: () =>
+        (rel += 1), _findBestModeForSize: () => ((best += 1), (gd._currentMode = 1), (lm.columns_per_page = 8)) };
+    assert((s.set_grid_columns(1), s.set_grid_rows(1), sync({ _grid: gd }, s, false), gd._currentMode === '0' && (sync({
+        _grid: gd }, s, false), (gd._currentMode = 0), sync({ _grid: gd }, s, false), lm.columns_per_page === 2 &&
+        lm.rows_per_page === 2 && lm._pageWidth === 0 && gd._gridModes[0].columns === 2 && gd._gridModes[0].rows === 2 &&
+        rel === 1)) && (sync({ _grid: gd }, s, true), gd._currentMode === -1 && lm.columns_per_page === 6 && lm.rows_per_page
+        === 4 && gd._gridModes.length === 2 && best === 0) && ((gd.get_size = () => [1200, 800]), s.set_grid_columns(4),
+        sync({ _grid: gd }, s, false), sync({ _grid: gd }, s, true), s.reset_defaults(), best === 1 && lm.columns_per_page ===
+        8), 'dens');
 }
 function verify_app_uninstall() {
     const dd = '/home/a', ud = `${dd}/applications`, par = AU.parse_flatpak_ref, ro = { user_data_dir: dd, usr_readonly: true },
-        cls = AU.classify_uninstall_target, fp_u = `${dd}/flatpak/exports/share/applications/b.desktop`,
-        det = AU.build_software_details_params, loc = `${ud}/custom.desktop`, sys = '/usr/share/applications/c.desktop',
-        fp_s = '/var/lib/flatpak/exports/share/applications/a.desktop', ex_s = 'flatpak run --branch=stable --arch=x86_64 x.id';
-    const [t1, t2] = [cls('org.mozilla.firefox.desktop', fp_s, ud, true, { x_flatpak: 'org.mozilla.firefox',
-        exec_line: ex_s, ...ro }), cls('b.desktop', fp_u, ud, true, { exec_line: 'flatpak run --arch=x86_64 b.id', ...ro })];
-    assert(t1.mode === 'flatpak-system' && t1.ref === 'app/org.mozilla.firefox/x86_64/stable' && t1.label === 'Uninstall…'
-        && t2.mode === 'gnome-software' && t2.label === 'Uninstall in Software…' && cls('c.desktop', sys, ud, true, ro).mode
-        === 'none' && cls('c.desktop', sys, ud, true, { user_data_dir: dd, usr_readonly: false }).mode === 'gnome-software'
-        && cls('c.desktop', loc, `${ud}/`, false).mode === 'trash-desktop' && !par(fp_s, '..', ex_s, dd)
-        && !par(fp_s, 'a.b', '--arch=..', dd) && det('x')?.flat().join(':') === 'details:x:' && !det(' '), 'au');
+        cls = AU.classify_uninstall_target, det = AU.build_software_details_params, sys = '/usr/share/applications/c.desktop',
+        fp_s = '/var/lib/flatpak/exports/share/applications/a.desktop', ex_s = 'flatpak run --branch=stable --arch=x86_64 x.id',
+        [t1, t2] = [cls('org.mozilla.firefox.desktop', fp_s, ud, true, { x_flatpak: 'org.mozilla.firefox', exec_line: ex_s,
+        ...ro }), cls('b.desktop', `${dd}/flatpak/exports/share/applications/b.desktop`, ud, true, {
+        exec_line: 'flatpak run --arch=x86_64 b.id', ...ro })];
+    assert(t1.mode === 'flatpak-system' && t1.ref === 'app/org.mozilla.firefox/x86_64/stable' && t1.label === 'Uninstall…' &&
+        t2.mode === 'gnome-software' && t2.label === 'Uninstall in Software…' && cls('c.desktop', sys, ud, true, ro).mode ===
+        'none' && cls('c.desktop', sys, ud, true, { user_data_dir: dd, usr_readonly: false }).mode === 'gnome-software' &&
+        cls('c.desktop', `${ud}/custom.desktop`, `${ud}/`, false).mode === 'trash-desktop' && !par(fp_s, '..', ex_s, dd) &&
+        !par(fp_s, 'a.b', '--arch=..', dd) && det('x')?.flat().join(':') === 'details:x:' && !det(' '), 'au');
 }
 const ws = create_test_workspace();
 (verify_settings_and_clamping(ws.settings), verify_density_sync(ws.settings), verify_grid_reconciler(ws.settings),
