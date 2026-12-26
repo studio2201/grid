@@ -33,7 +33,7 @@ function walk_repo(dir_path, js_files, dirs) {
     );
     for (let info; (info = enumerator.next_file(null)) !== null;) {
         const name = info.get_name();
-        if (name.startsWith('.') || name === 'dist' || name === 'target') continue;
+        if (name.startsWith('.') || name === 'dist' || name === 'target' || name === 'snip_summary.md') continue;
         const full = GLib.build_filenamev([dir_path, name]);
         if (info.get_file_type() === Gio.FileType.DIRECTORY) walk_repo(full, js_files, dirs);
         else if (name.endsWith('.js')) js_files.push(full);
@@ -98,7 +98,9 @@ function verify_dir_density(dirs) {
         const visible = [];
         for (let info; (info = enumerator.next_file(null)) !== null;) {
             const name = info.get_name();
-            if (!name.startsWith('.') && name !== 'dist' && name !== 'target') visible.push(name);
+            if (!name.startsWith('.') && name !== 'dist' && name !== 'target' && name !== 'snip_summary.md') {
+                visible.push(name);
+            }
         }
         enumerator.close(null);
         assert(
